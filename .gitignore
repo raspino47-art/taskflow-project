@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+.env
+*.log
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.txt
+backend.hcl
+terraform.tfvars
+crash.log
+
+.DS_Store
+.idea/
+.vscode/
+*.pem
