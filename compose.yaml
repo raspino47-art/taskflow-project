@@ -4,7 +4,7 @@ services:
 
   # PostgreSQL Database
   db:
-    image: postgres:16-alpine
+    image: taskflow-postgres:v2
     restart: unless-stopped
 
     environment:
@@ -27,7 +27,7 @@ services:
 
   # Node.js Backend
   backend:
-    image: taskflow-backend:v3
+    image: taskflow-backend:v5
     restart: unless-stopped
 
     environment:
@@ -58,7 +58,7 @@ services:
 
   # Nginx Frontend
   frontend:
-    image: taskflow-frontend:v1
+    image: taskflow-frontend:v2
     restart: unless-stopped
 
     ports:
