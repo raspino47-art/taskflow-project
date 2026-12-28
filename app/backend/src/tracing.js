@@ -1,4 +1,3 @@
-
 // OpenTelemetry bootstrap. Loaded BEFORE the application.
 // Traces are exported to the OpenTelemetry Collector.
 
@@ -30,7 +29,12 @@ if (process.env.OTEL_ENABLED !== 'false') {
     }),
 
     instrumentations: [
-      new HttpInstrumentation(),
+      new HttpInstrumentation({
+        ignoreIncomingRequestHook: (request) => {
+          const path = (request.url || '').split('?')[0];
+          return ['/healthz', '/readyz'].includes(path);
+        },
+      }),
       new ExpressInstrumentation(),
       new PgInstrumentation(),
     ],
@@ -43,4 +47,3 @@ if (process.env.OTEL_ENABLED !== 'false') {
   process.on('SIGTERM', flush);
   process.on('SIGINT', flush);
 }
-

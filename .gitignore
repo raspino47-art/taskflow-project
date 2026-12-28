@@ -1,3 +1,18 @@
+
+# Node.js dependencies
+node_modules/
+
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
+
+# Compiled Jaeger executable
+observability/jaeger/jaeger-linux
+
+# Logs and coverage
+*.log
+coverage/
+
+# Frontend build output
+app/frontend/dist/
