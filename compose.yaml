@@ -1,23 +1,17 @@
 name: taskflow
 
 services:
-
-  # PostgreSQL Database
   db:
     image: taskflow-postgres:v2
     restart: unless-stopped
-
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-
     volumes:
       - taskflow-db-data:/var/lib/postgresql/data
-
     networks:
       - backend-network
-
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
@@ -25,30 +19,29 @@ services:
       retries: 5
       start_period: 30s
 
-  # Node.js Backend
   backend:
-    image: taskflow-backend:v5
+    image: taskflow-backend:v7
     restart: unless-stopped
-
     environment:
       NODE_ENV: production
       PORT: 3000
       DATABASE_URL: ${DATABASE_URL}
-      OTEL_ENABLED: "false"
-
+      OTEL_ENABLED: "true"
+      OTEL_SERVICE_NAME: taskflow-backend
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     expose:
       - "3000"
-
     networks:
-        frontend-network:
-          aliases:
-            - taskflow-backend
-        backend-network: {}
-
+      frontend-network:
+        aliases:
+          - taskflow-backend
+      backend-network: {}
+      observability-network: {}
     depends_on:
       db:
         condition: service_healthy
-
+      otel-collector:
+        condition: service_started
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
@@ -56,21 +49,16 @@ services:
       retries: 5
       start_period: 30s
 
-  # Nginx Frontend
   frontend:
     image: taskflow-frontend:v2
     restart: unless-stopped
-
     ports:
       - "8081:8080"
-
     networks:
       - frontend-network
-
     depends_on:
       backend:
         condition: service_healthy
-
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 10s
@@ -78,12 +66,31 @@ services:
       retries: 5
       start_period: 10s
 
-# Persistent Storage
+  jaeger:
+    image: taskflow-jaeger:v4
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16686:16686"
+    networks:
+      - observability-network
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0
+    restart: unless-stopped
+    command:
+      - "--config=/etc/otelcol/config.yaml"
+    volumes:
+      - ./observability/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    networks:
+      - observability-network
+    depends_on:
+      jaeger:
+        condition: service_started
+
 volumes:
   taskflow-db-data:
     driver: local
 
-# Network Configuration
 networks:
   frontend-network:
     driver: bridge
@@ -91,3 +98,6 @@ networks:
   backend-network:
     driver: bridge
     internal: true
+
+  observability-network:
+    driver: bridge
