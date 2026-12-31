@@ -23,6 +23,39 @@ env:
 jobs:
 
   # ==========================================
+  # Secret Detection
+  # ==========================================
+
+  secret-detection:
+    name: Gitleaks Secret Detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout complete Git history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan Git history for secrets
+        run: |
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/repo:ro" \
+            -w /repo \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git \
+            --log-opts="--all" \
+            --gitleaks-ignore-path=/repo/.gitleaksignore \
+            --ignore-gitleaks-allow \
+            --redact=100 \
+            --exit-code 1 \
+            /repo
+
+
+  # ==========================================
   # Static Application Security Testing
   # ==========================================
 
@@ -148,6 +181,7 @@ jobs:
       - backend-validation
       - frontend-validation
       - sast
+      - secret-detection
 
     steps:
 
@@ -195,6 +229,7 @@ jobs:
       - backend-validation
       - frontend-validation
       - sast
+      - secret-detection
 
     steps:
 
@@ -244,6 +279,7 @@ jobs:
       - backend-validation
       - frontend-validation
       - sast
+      - secret-detection
       - backend-container
       - frontend-container
 
@@ -251,6 +287,7 @@ jobs:
 
       - name: Verify all CI jobs passed
         env:
+          SECRETS_RESULT: ${{ needs.secret-detection.result }}
           SAST_RESULT: ${{ needs.sast.result }}
           BACKEND_RESULT: ${{ needs.backend-validation.result }}
           FRONTEND_RESULT: ${{ needs.frontend-validation.result }}
@@ -258,13 +295,15 @@ jobs:
           FRONTEND_IMAGE_RESULT: ${{ needs.frontend-container.result }}
 
         run: |
+          echo "Secret detection: $SECRETS_RESULT"
           echo "SAST: $SAST_RESULT"
           echo "Backend validation: $BACKEND_RESULT"
           echo "Frontend validation: $FRONTEND_RESULT"
           echo "Backend container: $BACKEND_IMAGE_RESULT"
           echo "Frontend container: $FRONTEND_IMAGE_RESULT"
 
-          if [[ "$SAST_RESULT" != "success" ||
+          if [[ "$SECRETS_RESULT" != "success" ||
+                "$SAST_RESULT" != "success" ||
                 "$BACKEND_RESULT" != "success" ||
                 "$FRONTEND_RESULT" != "success" ||
                 "$BACKEND_IMAGE_RESULT" != "success" ||
