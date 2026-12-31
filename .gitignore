@@ -16,3 +16,11 @@ coverage/
 
 # Frontend build output
 app/frontend/dist/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
