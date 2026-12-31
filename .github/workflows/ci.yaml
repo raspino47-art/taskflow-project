@@ -215,6 +215,26 @@ jobs:
           exit-code: '1'
           ignore-unfixed: false
 
+      - name: Generate backend CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+          trivy image \
+            --image-src docker \
+            --format cyclonedx \
+            --output sbom/backend-sbom.json \
+            "taskflow-backend:${GITHUB_SHA}"
+
+          jq -e '.bomFormat == "CycloneDX" and
+                 (.components | length > 0)' \
+            sbom/backend-sbom.json
+
+      - name: Upload backend SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: backend-sbom-${{ github.sha }}-${{ github.run_attempt }}
+          path: sbom/backend-sbom.json
+          retention-days: 30
+          if-no-files-found: error
 
   # ==========================================
   # Frontend Container Build and Scan
@@ -262,6 +282,27 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: '1'
           ignore-unfixed: false
+
+      - name: Generate frontend CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+          trivy image \
+            --image-src docker \
+            --format cyclonedx \
+            --output sbom/frontend-sbom.json \
+            "taskflow-frontend:${GITHUB_SHA}"
+
+          jq -e '.bomFormat == "CycloneDX" and
+                 (.components | length > 0)' \
+            sbom/frontend-sbom.json
+
+      - name: Upload frontend SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-sbom-${{ github.sha }}-${{ github.run_attempt }}
+          path: sbom/frontend-sbom.json
+          retention-days: 30
+          if-no-files-found: error
 
 
   # ==========================================
