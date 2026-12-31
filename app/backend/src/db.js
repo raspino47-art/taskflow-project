@@ -7,7 +7,7 @@ const logger = require('./logger');
 const pool = new Pool({
   // Either a full DATABASE_URL or the standard PG* variables (PGHOST, PGUSER, ...)
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: true } : false,
   max: Number(process.env.DB_POOL_MAX || 10),
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,

@@ -1,0 +1,11 @@
+# TP-22: Verified Go module integrity checksum false positives.
+# Reviewed: 2026-12-31
+# Scope: Jaeger security patch in the specified historical commit.
+# Reassess when updating Jaeger dependencies or Gitleaks rules.
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:239
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:249
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:307
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:309
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:313
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:315
+db631c1bc1add9c8da3fbb4ce13a30fefc469fc6:observability/jaeger/security.patch:generic-api-key:410

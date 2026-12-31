@@ -1,0 +1,566 @@
+
+name: TaskFlow Continuous Integration
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/**'
+
+  pull_request:
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+
+  # ==========================================
+  # Secret Detection
+  # ==========================================
+
+  secret-detection:
+    name: Gitleaks Secret Detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout complete Git history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan Git history for secrets
+        run: |
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/repo:ro" \
+            -w /repo \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git \
+            --log-opts="--all" \
+            --gitleaks-ignore-path=/repo/.gitleaksignore \
+            --ignore-gitleaks-allow \
+            --redact=100 \
+            --exit-code 1 \
+            /repo
+
+
+  # ==========================================
+  # Static Application Security Testing
+  # ==========================================
+
+  sast:
+    name: Static Application Security Testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan source code with Semgrep
+        run: |
+          docker run --rm \
+            -v "$PWD/app/backend/src:/src/backend:ro" \
+            -v "$PWD/app/frontend/src:/src/frontend:ro" \
+            -w /src \
+            semgrep/semgrep@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402 \
+            semgrep scan \
+            --config p/javascript \
+            --metrics=off \
+            --error \
+            --strict \
+            backend frontend
+
+
+  # ==========================================
+  # Backend Validation
+  # ==========================================
+
+  backend-validation:
+    name: Backend Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: app/backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run backend tests
+        run: npm test
+
+      - name: Audit backend dependencies
+        run: npm audit --audit-level=high
+
+
+  # ==========================================
+  # Frontend Validation
+  # ==========================================
+
+  frontend-validation:
+    name: Frontend Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: app/frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high
+
+      - name: Run frontend ESLint
+        run: npm run lint
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Build frontend application
+        run: npm run build
+
+
+  # ==========================================
+  # Backend Container Security
+  # ==========================================
+
+  backend-container:
+    name: Backend Container Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    needs:
+      - backend-validation
+      - frontend-validation
+      - sast
+      - secret-detection
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./app/backend
+          file: ./app/backend/Dockerfile
+          push: false
+          load: true
+          tags: taskflow-backend:${{ github.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Scan backend image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.77.0'
+          scan-type: image
+          image-ref: taskflow-backend:${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: false
+
+      - name: Generate backend CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+
+          trivy image \
+            --image-src docker \
+            --format cyclonedx \
+            --output sbom/backend-sbom.json \
+            "taskflow-backend:${GITHUB_SHA}"
+
+          jq -e '.bomFormat == "CycloneDX" and
+                 (.components | length > 0)' \
+            sbom/backend-sbom.json
+
+      - name: Upload backend SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: backend-sbom-${{ github.sha }}-${{ github.run_attempt }}
+          path: sbom/backend-sbom.json
+          retention-days: 30
+          if-no-files-found: error
+
+
+  # ==========================================
+  # Frontend Container Security
+  # ==========================================
+
+  frontend-container:
+    name: Frontend Container Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    needs:
+      - backend-validation
+      - frontend-validation
+      - sast
+      - secret-detection
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build frontend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./app/frontend
+          file: ./app/frontend/Dockerfile
+          push: false
+          load: true
+          tags: taskflow-frontend:${{ github.sha }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Scan frontend image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.77.0'
+          scan-type: image
+          image-ref: taskflow-frontend:${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: false
+
+      - name: Generate frontend CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+
+          trivy image \
+            --image-src docker \
+            --format cyclonedx \
+            --output sbom/frontend-sbom.json \
+            "taskflow-frontend:${GITHUB_SHA}"
+
+          jq -e '.bomFormat == "CycloneDX" and
+                 (.components | length > 0)' \
+            sbom/frontend-sbom.json
+
+      - name: Upload frontend SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-sbom-${{ github.sha }}-${{ github.run_attempt }}
+          path: sbom/frontend-sbom.json
+          retention-days: 30
+          if-no-files-found: error
+
+
+  # ==========================================
+  # Infrastructure Container Security
+  # PostgreSQL, Jaeger and OpenTelemetry
+  # ==========================================
+
+  infrastructure-container:
+    name: ${{ matrix.name }} Container Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    needs:
+      - backend-validation
+      - frontend-validation
+      - sast
+      - secret-detection
+
+    strategy:
+      fail-fast: false
+
+      matrix:
+        include:
+          - name: PostgreSQL
+            service: postgres
+            build: true
+            context: ./app/database
+            dockerfile: ./app/database/Dockerfile
+
+          - name: Jaeger
+            service: jaeger
+            build: true
+            context: ./observability/jaeger
+            dockerfile: ./observability/jaeger/Dockerfile
+
+          - name: OpenTelemetry Collector
+            service: otel-collector
+            build: false
+            upstream: otel/opentelemetry-collector:0.167.0
+
+    env:
+      IMAGE: taskflow-${{ matrix.service }}:${{ github.sha }}
+      SERVICE: ${{ matrix.service }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Docker Buildx
+        if: ${{ matrix.build }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build custom container image
+        if: ${{ matrix.build }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Pull upstream container image
+        if: ${{ !matrix.build }}
+        env:
+          UPSTREAM_IMAGE: ${{ matrix.upstream }}
+        run: |
+          docker pull "$UPSTREAM_IMAGE"
+          docker tag "$UPSTREAM_IMAGE" "$IMAGE"
+
+          docker image inspect "$UPSTREAM_IMAGE" \
+            --format '{{json .RepoDigests}}'
+
+      - name: Scan container image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: 'v0.77.0'
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: false
+
+      # ------------------------------------------
+      # PostgreSQL runtime verification
+      # ------------------------------------------
+
+      - name: Verify PostgreSQL runtime security
+        if: ${{ matrix.service == 'postgres' }}
+        run: |
+          trap 'docker rm -fv ci-postgres >/dev/null 2>&1 || true' EXIT
+
+          POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export POSTGRES_PASSWORD
+          echo "::add-mask::$POSTGRES_PASSWORD"
+
+          docker run -d \
+            --name ci-postgres \
+            --env POSTGRES_PASSWORD \
+            "$IMAGE"
+
+          ready=false
+
+          for _attempt in $(seq 1 60); do
+            if docker exec ci-postgres \
+              pg_isready -h 127.0.0.1 -U postgres; then
+              ready=true
+              break
+            fi
+
+            sleep 2
+          done
+
+          if [[ "$ready" != "true" ]]; then
+            docker logs ci-postgres
+            exit 1
+          fi
+
+          docker exec \
+            --env "PGPASSWORD=$POSTGRES_PASSWORD" \
+            ci-postgres \
+            psql -h 127.0.0.1 \
+              -U postgres \
+              -v ON_ERROR_STOP=1 \
+              -c 'SELECT 1;'
+
+          POSTGRES_UID="$(docker exec ci-postgres id -u postgres)"
+
+          docker exec ci-postgres \
+            awk -v expected="$POSTGRES_UID" \
+            '/^Uid:/ {
+              found=1;
+              exit ($2 != expected || $3 != expected || $3 == 0)
+            }
+            END {if (!found) exit 1}' \
+            /proc/1/status
+
+          echo "PostgreSQL runtime verification passed."
+
+      # ------------------------------------------
+      # Jaeger runtime verification
+      # ------------------------------------------
+
+      - name: Verify Jaeger runtime security
+        if: ${{ matrix.service == 'jaeger' }}
+        run: |
+          trap 'docker rm -fv ci-jaeger >/dev/null 2>&1 || true' EXIT
+
+          CONFIGURED_USER="$(docker image inspect "$IMAGE" \
+            --format '{{.Config.User}}')"
+
+          if [[ "$CONFIGURED_USER" != "10001:10001" ]]; then
+            echo "Unexpected Jaeger runtime user."
+            exit 1
+          fi
+
+          docker run -d \
+            --name ci-jaeger \
+            -p 127.0.0.1:16686:16686 \
+            "$IMAGE"
+
+          ready=false
+
+          for _attempt in $(seq 1 60); do
+            if curl -fsS --max-time 3 \
+              http://127.0.0.1:16686/ >/dev/null; then
+              ready=true
+              break
+            fi
+
+            sleep 2
+          done
+
+          if [[ "$ready" != "true" ]]; then
+            docker logs ci-jaeger
+            exit 1
+          fi
+
+          PID="$(docker inspect ci-jaeger \
+            --format '{{.State.Pid}}')"
+
+          test "$PID" -gt 0
+
+          sudo awk \
+            '/^Uid:/ {
+              found=1;
+              exit ($2 != 10001 || $3 != 10001)
+            }
+            END {if (!found) exit 1}' \
+            "/proc/$PID/status"
+
+          echo "Jaeger runtime verification passed."
+
+      # ------------------------------------------
+      # Infrastructure SBOM generation
+      # ------------------------------------------
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+
+          trivy image \
+            --image-src docker \
+            --format cyclonedx \
+            --output "sbom/${SERVICE}-sbom.json" \
+            "$IMAGE"
+
+          jq -e '.bomFormat == "CycloneDX" and
+                 (.components | length > 0)' \
+            "sbom/${SERVICE}-sbom.json"
+
+      - name: Upload container SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.service }}-sbom-${{ github.sha }}-${{ github.run_attempt }}
+          path: sbom/${{ matrix.service }}-sbom.json
+          retention-days: 30
+          if-no-files-found: error
+
+
+  # ==========================================
+  # Final CI Quality Gate
+  # ==========================================
+
+  ci-quality-gate:
+    name: CI Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    if: ${{ always() }}
+
+    needs:
+      - backend-validation
+      - frontend-validation
+      - sast
+      - secret-detection
+      - backend-container
+      - frontend-container
+      - infrastructure-container
+
+    steps:
+      - name: Verify all CI jobs passed
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+
+        run: |
+          echo "$JOB_RESULTS" | jq 'map_values(.result)'
+
+          if ! echo "$JOB_RESULTS" | \
+            jq -e 'all(.[]; .result == "success")'; then
+
+            echo "CI quality gate failed."
+            exit 1
+          fi
+
+          echo "All CI quality gates passed."
