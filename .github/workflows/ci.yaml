@@ -23,6 +23,36 @@ env:
 jobs:
 
   # ==========================================
+  # Static Application Security Testing
+  # ==========================================
+
+  sast:
+    name: Static Application Security Testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan source code with Semgrep
+        run: |
+          docker run --rm \
+            -v "$PWD/app/backend/src:/src/backend:ro" \
+            -v "$PWD/app/frontend/src:/src/frontend:ro" \
+            -w /src \
+            semgrep/semgrep@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402 \
+            semgrep scan \
+            --config p/javascript \
+            --metrics=off \
+            --error \
+            --strict \
+            backend frontend
+
+
+  # ==========================================
   # Backend Validation
   # ==========================================
 
@@ -116,6 +146,8 @@ jobs:
 
     needs:
       - backend-validation
+      - frontend-validation
+      - sast
 
     steps:
 
@@ -160,7 +192,9 @@ jobs:
     timeout-minutes: 30
 
     needs:
+      - backend-validation
       - frontend-validation
+      - sast
 
     steps:
 
@@ -209,6 +243,7 @@ jobs:
     needs:
       - backend-validation
       - frontend-validation
+      - sast
       - backend-container
       - frontend-container
 
@@ -216,18 +251,21 @@ jobs:
 
       - name: Verify all CI jobs passed
         env:
+          SAST_RESULT: ${{ needs.sast.result }}
           BACKEND_RESULT: ${{ needs.backend-validation.result }}
           FRONTEND_RESULT: ${{ needs.frontend-validation.result }}
           BACKEND_IMAGE_RESULT: ${{ needs.backend-container.result }}
           FRONTEND_IMAGE_RESULT: ${{ needs.frontend-container.result }}
 
         run: |
+          echo "SAST: $SAST_RESULT"
           echo "Backend validation: $BACKEND_RESULT"
           echo "Frontend validation: $FRONTEND_RESULT"
           echo "Backend container: $BACKEND_IMAGE_RESULT"
           echo "Frontend container: $FRONTEND_IMAGE_RESULT"
 
-          if [[ "$BACKEND_RESULT" != "success" ||
+          if [[ "$SAST_RESULT" != "success" ||
+                "$BACKEND_RESULT" != "success" ||
                 "$FRONTEND_RESULT" != "success" ||
                 "$BACKEND_IMAGE_RESULT" != "success" ||
                 "$FRONTEND_IMAGE_RESULT" != "success" ]]; then
